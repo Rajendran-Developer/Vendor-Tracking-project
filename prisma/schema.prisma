@@ -1,0 +1,980 @@
+// IT Procurement, Vendor & Invoice Management System
+// Core relational schema. See docs/ARCHITECTURE.md for design notes.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ---------------------------------------------------------------------------
+// ENUMS
+// ---------------------------------------------------------------------------
+
+enum Role {
+  SUPER_ADMIN
+  IT_ADMIN
+  IT_USER
+  REQUESTER
+  APPROVER
+  PURCHASE
+  FINANCE
+  AUDITOR
+  VENDOR
+}
+
+enum VendorType {
+  COMPANY
+  INDIVIDUAL
+  DISTRIBUTOR
+  OEM
+  SERVICE_PROVIDER
+}
+
+enum VendorStatus {
+  ACTIVE
+  INACTIVE
+  BLACKLISTED
+  PENDING_APPROVAL
+}
+
+enum MsmeStatus {
+  MICRO
+  SMALL
+  MEDIUM
+  NOT_APPLICABLE
+}
+
+enum DocumentEntityType {
+  VENDOR
+  PURCHASE_REQUEST
+  QUOTATION
+  PURCHASE_ORDER
+  GOODS_RECEIPT
+  INVOICE
+  ASSET
+  AMC_CONTRACT
+  CONTRACT
+  PAYMENT
+  PROJECT
+}
+
+enum DocumentStatus {
+  ACTIVE
+  EXPIRING_SOON
+  EXPIRED
+}
+
+enum PriorityLevel {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum PurchaseRequestStatus {
+  DRAFT
+  SUBMITTED
+  MANAGER_APPROVAL
+  IT_APPROVAL
+  APPROVED
+  PURCHASE_IN_PROGRESS
+  COMPLETED
+  REJECTED
+  CANCELLED
+}
+
+enum QuotationStatus {
+  RECEIVED
+  UNDER_REVIEW
+  SELECTED
+  REJECTED
+  EXPIRED
+}
+
+enum PurchaseOrderStatus {
+  DRAFT
+  SUBMITTED
+  APPROVED
+  SENT
+  PARTIALLY_DELIVERED
+  FULLY_DELIVERED
+  CLOSED
+  CANCELLED
+}
+
+enum GrnItemCondition {
+  GOOD
+  DAMAGED
+  REJECTED
+}
+
+enum InvoiceStatus {
+  DRAFT
+  SUBMITTED
+  UNDER_VERIFICATION
+  MISMATCH
+  PENDING_APPROVAL
+  APPROVED
+  PAYMENT_PROCESSING
+  PARTIALLY_PAID
+  PAID
+  REJECTED
+  CANCELLED
+}
+
+enum InvoiceSource {
+  MANUAL
+  EXCEL_IMPORT
+  OCR_UPLOAD
+  VENDOR_PORTAL
+}
+
+enum MatchStatus {
+  PENDING
+  MATCHED
+  MISMATCH
+  OVERRIDDEN
+}
+
+enum PaymentStatus {
+  UNPAID
+  PARTIALLY_PAID
+  PAID
+  OVERDUE
+}
+
+enum PaymentMethod {
+  BANK_TRANSFER
+  CHEQUE
+  CASH
+  CARD
+  UPI
+  OTHER
+}
+
+enum AssetStatus {
+  IN_STOCK
+  ASSIGNED
+  IN_REPAIR
+  UNDER_AMC
+  DISPOSED
+  LOST
+  RETIRED
+}
+
+enum ContractType {
+  VENDOR_AGREEMENT
+  SOFTWARE_LICENSE
+  INTERNET
+  SUPPORT
+  AMC
+  SUBSCRIPTION
+  OTHER
+}
+
+enum ContractStatus {
+  ACTIVE
+  EXPIRING_SOON
+  EXPIRED
+  TERMINATED
+  RENEWED
+}
+
+enum ApprovalActionType {
+  APPROVED
+  REJECTED
+  RETURNED
+  OVERRIDDEN
+}
+
+enum ApprovalStepStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  SKIPPED
+}
+
+enum NotificationType {
+  PR_PENDING_APPROVAL
+  PO_PENDING_APPROVAL
+  INVOICE_PENDING_VERIFICATION
+  INVOICE_PENDING_APPROVAL
+  INVOICE_MISMATCH
+  INVOICE_OVERDUE
+  PAYMENT_DUE
+  VENDOR_DOCUMENT_EXPIRING
+  CONTRACT_EXPIRING
+  AMC_EXPIRING
+  WARRANTY_EXPIRING
+  GRN_PENDING
+  PO_PARTIALLY_DELIVERED
+  GENERIC
+}
+
+enum TaxType {
+  CGST
+  SGST
+  IGST
+  NONE
+}
+
+// ---------------------------------------------------------------------------
+// IDENTITY / RBAC
+// ---------------------------------------------------------------------------
+
+model User {
+  id           String   @id @default(cuid())
+  name         String
+  email        String   @unique
+  passwordHash String
+  role         Role
+  departmentId String?
+  department   Department? @relation(fields: [departmentId], references: [id])
+  vendorId     String?     // set only for VENDOR-role portal users
+  vendor       Vendor?     @relation(fields: [vendorId], references: [id])
+  active       Boolean  @default(true)
+  lastLoginAt  DateTime?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  purchaseRequestsCreated PurchaseRequest[] @relation("PRRequestedBy")
+  approvalActions         ApprovalAction[]
+  auditLogs               AuditLog[]
+  notifications           Notification[]
+  documentsUploaded       Document[]
+  assetAssignments        AssetAssignment[]
+
+  @@index([role])
+  @@index([departmentId])
+}
+
+model Department {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  code      String   @unique
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  users             User[]
+  purchaseRequests  PurchaseRequest[]
+  assets            Asset[]
+}
+
+// ---------------------------------------------------------------------------
+// VENDOR MANAGEMENT
+// ---------------------------------------------------------------------------
+
+model Vendor {
+  id           String       @id @default(cuid())
+  vendorCode   String       @unique // VEN-0001
+  companyName  String
+  legalName    String?
+  vendorType   VendorType   @default(COMPANY)
+  categoryId   String?
+  category     Category?    @relation(fields: [categoryId], references: [id])
+  email        String?
+  phone        String?
+  addressLine1 String?
+  addressLine2 String?
+  city         String?
+  state        String?
+  country      String       @default("India")
+  pincode      String?
+  gstin        String?
+  pan          String?
+  cin          String?
+  msmeStatus   MsmeStatus   @default(NOT_APPLICABLE)
+  paymentTerms String?      // e.g. "Net 30"
+  currency     String       @default("INR")
+  status       VendorStatus @default(PENDING_APPROVAL)
+  ratingAvg    Float        @default(0)
+  notes        String?
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+  createdById  String?
+  deletedAt    DateTime?
+
+  contacts       VendorContact[]
+  documents      VendorDocument[]
+  bankAccounts   VendorBankAccount[]
+  quotations     Quotation[]
+  purchaseOrders PurchaseOrder[]
+  invoices       Invoice[]
+  payments       Payment[]
+  assets         Asset[]
+  contracts      Contract[]
+  amcContracts   AmcContract[]
+  performanceScores VendorPerformanceScore[]
+  portalUsers    User[]
+  genericDocuments Document[]
+
+  @@index([status])
+  @@index([categoryId])
+}
+
+model VendorContact {
+  id        String   @id @default(cuid())
+  vendorId  String
+  vendor    Vendor   @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  name      String
+  designation String?
+  email     String?
+  phone     String?
+  isPrimary Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([vendorId])
+}
+
+model VendorDocument {
+  id          String         @id @default(cuid())
+  vendorId    String
+  vendor      Vendor         @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  documentId  String         @unique
+  document    Document       @relation(fields: [documentId], references: [id])
+  docType     String         // GST_CERTIFICATE, PAN, BANK_PROOF, MSME_CERTIFICATE, AGREEMENT, CONTRACT, AMC, AUTHORIZATION, QUOTATION, OTHER
+  expiryDate  DateTime?
+  status      DocumentStatus @default(ACTIVE)
+  createdAt   DateTime       @default(now())
+
+  @@index([vendorId])
+  @@index([status])
+}
+
+model VendorBankAccount {
+  id            String   @id @default(cuid())
+  vendorId      String
+  vendor        Vendor   @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  bankName      String
+  accountNoLast4 String  // only last 4 digits stored in plain, full value encrypted
+  accountNoEnc  String   // encrypted full account number
+  ifscCode      String
+  accountType   String?
+  isPrimary     Boolean  @default(false)
+  createdAt     DateTime @default(now())
+
+  @@index([vendorId])
+}
+
+model VendorPerformanceScore {
+  id            String   @id @default(cuid())
+  vendorId      String
+  vendor        Vendor   @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  periodLabel   String   // e.g. "2026-Q2"
+  deliveryScore Float    @default(0)
+  priceScore    Float    @default(0)
+  qualityScore  Float    @default(0)
+  supportScore  Float    @default(0)
+  slaScore      Float    @default(0)
+  overallScore  Float    @default(0)
+  notes         String?
+  ratedById     String?
+  createdAt     DateTime @default(now())
+
+  @@index([vendorId])
+}
+
+model Category {
+  id       String   @id @default(cuid())
+  name     String   @unique
+  isCustom Boolean  @default(false)
+  active   Boolean  @default(true)
+
+  vendors           Vendor[]
+  purchaseRequests  PurchaseRequestItem[]
+}
+
+// ---------------------------------------------------------------------------
+// PURCHASE REQUEST
+// ---------------------------------------------------------------------------
+
+model PurchaseRequest {
+  id            String                @id @default(cuid())
+  prNumber      String                @unique
+  requestedById String
+  requestedBy   User                  @relation("PRRequestedBy", fields: [requestedById], references: [id])
+  departmentId  String?
+  department    Department?           @relation(fields: [departmentId], references: [id])
+  priority      PriorityLevel         @default(MEDIUM)
+  purpose       String
+  requiredDate  DateTime?
+  budget        Decimal?              @db.Decimal(14, 2)
+  status        PurchaseRequestStatus @default(DRAFT)
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
+
+  items         PurchaseRequestItem[]
+  quotations    Quotation[]
+  purchaseOrders PurchaseOrder[]
+  documents     Document[]
+
+  @@index([status])
+  @@index([requestedById])
+}
+
+model PurchaseRequestItem {
+  id                 String          @id @default(cuid())
+  purchaseRequestId  String
+  purchaseRequest    PurchaseRequest @relation(fields: [purchaseRequestId], references: [id], onDelete: Cascade)
+  itemName           String
+  specification      String?
+  categoryId         String?
+  category           Category?       @relation(fields: [categoryId], references: [id])
+  quantity           Decimal         @db.Decimal(12, 2)
+  uom                String          @default("Nos")
+  estimatedPrice     Decimal?        @db.Decimal(14, 2)
+
+  @@index([purchaseRequestId])
+}
+
+// ---------------------------------------------------------------------------
+// QUOTATIONS
+// ---------------------------------------------------------------------------
+
+model Quotation {
+  id                 String          @id @default(cuid())
+  quotationNumber    String          @unique
+  purchaseRequestId  String?
+  purchaseRequest    PurchaseRequest? @relation(fields: [purchaseRequestId], references: [id])
+  vendorId           String
+  vendor             Vendor          @relation(fields: [vendorId], references: [id])
+  quotationDate      DateTime
+  validUntil         DateTime?
+  deliveryTimeDays   Int?
+  warrantyText       String?
+  amcAvailable       Boolean         @default(false)
+  paymentTerms       String?
+  shippingCharge     Decimal         @default(0) @db.Decimal(14, 2)
+  subtotal           Decimal         @default(0) @db.Decimal(14, 2)
+  discount           Decimal         @default(0) @db.Decimal(14, 2)
+  taxAmount          Decimal         @default(0) @db.Decimal(14, 2)
+  totalAmount        Decimal         @default(0) @db.Decimal(14, 2)
+  status             QuotationStatus @default(RECEIVED)
+  isRecommended      Boolean         @default(false)
+  selectionJustification String?
+  createdAt          DateTime        @default(now())
+
+  items       QuotationItem[]
+  purchaseOrder PurchaseOrder?
+  documents   Document[]
+
+  @@index([purchaseRequestId])
+  @@index([vendorId])
+}
+
+model QuotationItem {
+  id           String    @id @default(cuid())
+  quotationId  String
+  quotation    Quotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  itemName     String
+  specification String?
+  quantity     Decimal   @db.Decimal(12, 2)
+  unitPrice    Decimal   @db.Decimal(14, 2)
+  discount     Decimal   @default(0) @db.Decimal(14, 2)
+  taxPercent   Decimal   @default(0) @db.Decimal(5, 2)
+  total        Decimal   @db.Decimal(14, 2)
+
+  @@index([quotationId])
+}
+
+// ---------------------------------------------------------------------------
+// PURCHASE ORDER
+// ---------------------------------------------------------------------------
+
+model PurchaseOrder {
+  id                String              @id @default(cuid())
+  poNumber          String              @unique
+  vendorId          String
+  vendor            Vendor              @relation(fields: [vendorId], references: [id])
+  purchaseRequestId String?
+  purchaseRequest   PurchaseRequest?    @relation(fields: [purchaseRequestId], references: [id])
+  quotationId       String?             @unique
+  quotation         Quotation?          @relation(fields: [quotationId], references: [id])
+  departmentId      String?
+  poDate            DateTime            @default(now())
+  deliveryAddress   String?
+  expectedDelivery  DateTime?
+  paymentTerms      String?
+  warrantyText      String?
+  notes             String?
+  termsAndConditions String?
+  subtotal          Decimal             @default(0) @db.Decimal(14, 2)
+  discount          Decimal             @default(0) @db.Decimal(14, 2)
+  taxAmount         Decimal             @default(0) @db.Decimal(14, 2)
+  totalAmount       Decimal             @default(0) @db.Decimal(14, 2)
+  status            PurchaseOrderStatus @default(DRAFT)
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+  createdById       String?
+
+  items          PurchaseOrderItem[]
+  goodsReceipts  GoodsReceipt[]
+  invoices       Invoice[]
+  documents      Document[]
+  assets         Asset[]
+
+  @@index([status])
+  @@index([vendorId])
+}
+
+model PurchaseOrderItem {
+  id              String        @id @default(cuid())
+  purchaseOrderId String
+  purchaseOrder   PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  itemName        String
+  description     String?
+  sku             String?
+  quantity        Decimal       @db.Decimal(12, 2)
+  unitPrice       Decimal       @db.Decimal(14, 2)
+  discount        Decimal       @default(0) @db.Decimal(14, 2)
+  taxPercent      Decimal       @default(0) @db.Decimal(5, 2)
+  total           Decimal       @db.Decimal(14, 2)
+
+  goodsReceiptItems GoodsReceiptItem[]
+  invoiceItems      InvoiceItem[]
+
+  @@index([purchaseOrderId])
+}
+
+// ---------------------------------------------------------------------------
+// GRN / GOODS RECEIVED
+// ---------------------------------------------------------------------------
+
+model GoodsReceipt {
+  id              String        @id @default(cuid())
+  grnNumber       String        @unique
+  purchaseOrderId String
+  purchaseOrder   PurchaseOrder @relation(fields: [purchaseOrderId], references: [id])
+  receivedDate    DateTime      @default(now())
+  receivedById    String?
+  notes           String?
+  createdAt       DateTime      @default(now())
+
+  items     GoodsReceiptItem[]
+  documents Document[]
+
+  @@index([purchaseOrderId])
+}
+
+model GoodsReceiptItem {
+  id                  String            @id @default(cuid())
+  goodsReceiptId      String
+  goodsReceipt        GoodsReceipt      @relation(fields: [goodsReceiptId], references: [id], onDelete: Cascade)
+  purchaseOrderItemId String
+  purchaseOrderItem   PurchaseOrderItem @relation(fields: [purchaseOrderItemId], references: [id])
+  receivedQuantity    Decimal           @db.Decimal(12, 2)
+  damagedQuantity     Decimal           @default(0) @db.Decimal(12, 2)
+  rejectedQuantity    Decimal           @default(0) @db.Decimal(12, 2)
+  condition           GrnItemCondition  @default(GOOD)
+
+  @@index([goodsReceiptId])
+  @@index([purchaseOrderItemId])
+}
+
+// ---------------------------------------------------------------------------
+// INVOICES
+// ---------------------------------------------------------------------------
+
+model Invoice {
+  id              String        @id @default(cuid())
+  invoiceId       String        @unique // internal INV-IT-2026-0001
+  invoiceNumber   String        // vendor's own invoice number
+  vendorId        String
+  vendor          Vendor        @relation(fields: [vendorId], references: [id])
+  purchaseOrderId String?
+  purchaseOrder   PurchaseOrder? @relation(fields: [purchaseOrderId], references: [id])
+  goodsReceiptId  String?
+  invoiceDate     DateTime
+  dueDate         DateTime?
+  currency        String        @default("INR")
+  subtotal        Decimal       @default(0) @db.Decimal(14, 2)
+  discount        Decimal       @default(0) @db.Decimal(14, 2)
+  cgst            Decimal       @default(0) @db.Decimal(14, 2)
+  sgst            Decimal       @default(0) @db.Decimal(14, 2)
+  igst            Decimal       @default(0) @db.Decimal(14, 2)
+  otherTax        Decimal       @default(0) @db.Decimal(14, 2)
+  totalAmount     Decimal       @default(0) @db.Decimal(14, 2)
+  status          InvoiceStatus @default(DRAFT)
+  source          InvoiceSource @default(MANUAL)
+  matchStatus     MatchStatus   @default(PENDING)
+  matchOverrideReason String?
+  matchOverriddenById String?
+  rejectionReason String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  createdById     String?
+
+  items      InvoiceItem[]
+  documents  Document[]
+  payments   PaymentAllocation[]
+
+  @@unique([vendorId, invoiceNumber])
+  @@index([status])
+  @@index([vendorId])
+  @@index([purchaseOrderId])
+}
+
+model InvoiceItem {
+  id                  String             @id @default(cuid())
+  invoiceId           String
+  invoice             Invoice            @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  purchaseOrderItemId String?
+  purchaseOrderItem   PurchaseOrderItem? @relation(fields: [purchaseOrderItemId], references: [id])
+  itemName            String
+  quantity             Decimal           @db.Decimal(12, 2)
+  unitPrice            Decimal           @db.Decimal(14, 2)
+  taxPercent           Decimal           @default(0) @db.Decimal(5, 2)
+  total                Decimal           @db.Decimal(14, 2)
+
+  @@index([invoiceId])
+}
+
+// ---------------------------------------------------------------------------
+// PAYMENTS
+// ---------------------------------------------------------------------------
+
+model Payment {
+  id            String        @id @default(cuid())
+  paymentNumber String        @unique
+  vendorId      String
+  vendor        Vendor        @relation(fields: [vendorId], references: [id])
+  amount        Decimal       @db.Decimal(14, 2)
+  paymentDate   DateTime      @default(now())
+  method        PaymentMethod @default(BANK_TRANSFER)
+  bankName      String?
+  referenceNo   String?       // UTR / cheque no
+  notes         String?
+  createdAt     DateTime      @default(now())
+  createdById   String?
+
+  allocations PaymentAllocation[]
+
+  @@index([vendorId])
+}
+
+model PaymentAllocation {
+  id        String  @id @default(cuid())
+  paymentId String
+  payment   Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  invoiceId String
+  invoice   Invoice @relation(fields: [invoiceId], references: [id])
+  amount    Decimal @db.Decimal(14, 2)
+
+  @@index([paymentId])
+  @@index([invoiceId])
+}
+
+// ---------------------------------------------------------------------------
+// ASSETS / WARRANTY / AMC / CONTRACTS
+// ---------------------------------------------------------------------------
+
+model Asset {
+  id              String      @id @default(cuid())
+  assetTag        String      @unique // AST-IT-0001
+  assetType       String
+  brand           String?
+  model           String?
+  serialNumber    String?     @unique
+  purchaseOrderId String?
+  purchaseOrder   PurchaseOrder? @relation(fields: [purchaseOrderId], references: [id])
+  vendorId        String?
+  vendor          Vendor?     @relation(fields: [vendorId], references: [id])
+  purchaseDate    DateTime?
+  purchaseCost    Decimal?    @db.Decimal(14, 2)
+  departmentId    String?
+  department      Department? @relation(fields: [departmentId], references: [id])
+  location        String?
+  status          AssetStatus @default(IN_STOCK)
+  warrantyStart   DateTime?
+  warrantyEnd     DateTime?
+  warrantyProvider String?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  assignments  AssetAssignment[]
+  amcContracts AmcContract[]
+  documents    Document[]
+
+  @@index([status])
+  @@index([departmentId])
+}
+
+model AssetAssignment {
+  id          String    @id @default(cuid())
+  assetId     String
+  asset       Asset     @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  assignedToId String
+  assignedTo   User     @relation(fields: [assignedToId], references: [id])
+  assignedDate DateTime @default(now())
+  returnedDate DateTime?
+  notes        String?
+
+  @@index([assetId])
+}
+
+model AmcContract {
+  id            String   @id @default(cuid())
+  amcNumber     String   @unique
+  vendorId      String
+  vendor        Vendor   @relation(fields: [vendorId], references: [id])
+  assetId       String?
+  asset         Asset?   @relation(fields: [assetId], references: [id])
+  serviceDescription String?
+  startDate     DateTime
+  endDate       DateTime
+  annualValue   Decimal  @db.Decimal(14, 2)
+  sla           String?
+  contactPerson String?
+  status        ContractStatus @default(ACTIVE)
+  createdAt     DateTime @default(now())
+
+  documents Document[]
+
+  @@index([vendorId])
+  @@index([status])
+}
+
+model Contract {
+  id              String       @id @default(cuid())
+  contractNumber  String       @unique
+  vendorId        String
+  vendor          Vendor       @relation(fields: [vendorId], references: [id])
+  contractType    ContractType
+  subCategory     String?      // free-text service label, e.g. "Leased Line", "Telephony"
+  title           String
+  startDate       DateTime
+  endDate         DateTime
+  cost            Decimal?     @db.Decimal(14, 2)
+  paymentFrequency String?     // MONTHLY, QUARTERLY, YEARLY, ONE_TIME
+  autoRenew       Boolean      @default(false)
+  status          ContractStatus @default(ACTIVE)
+  createdAt       DateTime     @default(now())
+
+  documents Document[]
+
+  @@index([vendorId])
+  @@index([status])
+}
+
+// ---------------------------------------------------------------------------
+// PROJECTS (e.g. new lab builds) — tracks drawings, port matrix, BOQ
+// versions, and WO/PO documents, each dated, plus a project estimate.
+// ---------------------------------------------------------------------------
+
+enum ProjectStatus {
+  PLANNING
+  IN_PROGRESS
+  ON_HOLD
+  COMPLETED
+  CANCELLED
+}
+
+enum ProjectDocType {
+  DRAWING
+  PORT_MATRIX
+  BOQ
+  MODIFIED_BOQ
+  APPROVED_BOQ
+  WO_PO
+}
+
+model Project {
+  id            String        @id @default(cuid())
+  projectNumber String        @unique
+  name          String
+  description   String?
+  estimate      Decimal?      @db.Decimal(14, 2)
+  status        ProjectStatus @default(PLANNING)
+  createdAt     DateTime      @default(now())
+  createdById   String?
+
+  documents ProjectDocument[]
+
+  @@index([status])
+}
+
+model ProjectDocument {
+  id         String         @id @default(cuid())
+  projectId  String
+  project    Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  docType    ProjectDocType
+  date       DateTime
+  notes      String?
+  documentId String?        @unique
+  document   Document?      @relation(fields: [documentId], references: [id])
+  createdAt  DateTime       @default(now())
+
+  @@index([projectId])
+  @@index([docType])
+}
+
+// ---------------------------------------------------------------------------
+// DOCUMENT STORAGE (generic, polymorphic via entityType/entityId)
+// ---------------------------------------------------------------------------
+
+model Document {
+  id           String             @id @default(cuid())
+  entityType   DocumentEntityType
+  entityId     String
+  fileName     String
+  storageKey   String             // key/path in S3-compatible bucket (MinIO)
+  mimeType     String
+  sizeBytes    Int
+  version      Int                @default(1)
+  uploadedById String?
+  uploadedBy   User?              @relation(fields: [uploadedById], references: [id])
+  expiryDate   DateTime?
+  createdAt    DateTime           @default(now())
+
+  vendorDocument VendorDocument?
+  projectDocument ProjectDocument?
+  vendor         Vendor?          @relation(fields: [vendorIdRef], references: [id])
+  vendorIdRef    String?
+  purchaseRequest   PurchaseRequest? @relation(fields: [purchaseRequestIdRef], references: [id])
+  purchaseRequestIdRef String?
+  quotation      Quotation?       @relation(fields: [quotationIdRef], references: [id])
+  quotationIdRef String?
+  purchaseOrder  PurchaseOrder?   @relation(fields: [purchaseOrderIdRef], references: [id])
+  purchaseOrderIdRef String?
+  goodsReceipt   GoodsReceipt?    @relation(fields: [goodsReceiptIdRef], references: [id])
+  goodsReceiptIdRef String?
+  invoice        Invoice?         @relation(fields: [invoiceIdRef], references: [id])
+  invoiceIdRef   String?
+  asset          Asset?           @relation(fields: [assetIdRef], references: [id])
+  assetIdRef     String?
+  amcContract    AmcContract?     @relation(fields: [amcContractIdRef], references: [id])
+  amcContractIdRef String?
+  contract       Contract?        @relation(fields: [contractIdRef], references: [id])
+  contractIdRef  String?
+
+  @@index([entityType, entityId])
+}
+
+// ---------------------------------------------------------------------------
+// APPROVAL ENGINE (configurable, polymorphic on entityType/entityId)
+// ---------------------------------------------------------------------------
+
+model ApprovalWorkflow {
+  id          String   @id @default(cuid())
+  name        String
+  entityType  String   // PURCHASE_REQUEST | PURCHASE_ORDER | INVOICE
+  minAmount   Decimal  @default(0) @db.Decimal(14, 2)
+  maxAmount   Decimal? @db.Decimal(14, 2)
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  steps ApprovalStep[]
+
+  @@index([entityType])
+}
+
+model ApprovalStep {
+  id                 String            @id @default(cuid())
+  approvalWorkflowId String
+  approvalWorkflow   ApprovalWorkflow  @relation(fields: [approvalWorkflowId], references: [id], onDelete: Cascade)
+  sequence           Int
+  approverRole       Role
+  label              String
+
+  actions ApprovalAction[]
+
+  @@index([approvalWorkflowId])
+}
+
+model ApprovalAction {
+  id             String             @id @default(cuid())
+  approvalStepId String?
+  approvalStep   ApprovalStep?      @relation(fields: [approvalStepId], references: [id])
+  entityType     String             // matches ApprovalWorkflow.entityType
+  entityId       String
+  actionById     String
+  actionBy       User               @relation(fields: [actionById], references: [id])
+  action         ApprovalActionType
+  status         ApprovalStepStatus @default(PENDING)
+  comment        String?
+  createdAt      DateTime           @default(now())
+
+  @@index([entityType, entityId])
+}
+
+// ---------------------------------------------------------------------------
+// TAX RULES (configurable, no hard-coded rates)
+// ---------------------------------------------------------------------------
+
+model TaxRule {
+  id          String  @id @default(cuid())
+  name        String  @unique // e.g. "GST 18% Intra-state"
+  hsnSac      String?
+  cgstPercent Decimal @default(0) @db.Decimal(5, 2)
+  sgstPercent Decimal @default(0) @db.Decimal(5, 2)
+  igstPercent Decimal @default(0) @db.Decimal(5, 2)
+  active      Boolean @default(true)
+}
+
+// ---------------------------------------------------------------------------
+// NUMBERING (concurrency-safe sequences)
+// ---------------------------------------------------------------------------
+
+model NumberSequence {
+  id       String @id @default(cuid())
+  key      String @unique // e.g. "PR", "PO", "INV", "AST", "AMC", "QT", "GRN", "PAY", "VEN"
+  prefix   String
+  year     Int?
+  lastValue Int   @default(0)
+
+  @@index([key])
+}
+
+// ---------------------------------------------------------------------------
+// NOTIFICATIONS
+// ---------------------------------------------------------------------------
+
+model Notification {
+  id         String           @id @default(cuid())
+  userId     String
+  user       User             @relation(fields: [userId], references: [id])
+  type       NotificationType
+  title      String
+  message    String
+  entityType String?
+  entityId   String?
+  read       Boolean          @default(false)
+  createdAt  DateTime         @default(now())
+
+  @@index([userId, read])
+}
+
+// ---------------------------------------------------------------------------
+// AUDIT LOG (immutable)
+// ---------------------------------------------------------------------------
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id])
+  action     String   // e.g. "INVOICE_APPROVED", "PO_MODIFIED"
+  entityType String
+  entityId   String
+  oldValue   Json?
+  newValue   Json?
+  ipAddress  String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([userId])
+  @@index([createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// SETTINGS
+// ---------------------------------------------------------------------------
+
+model Setting {
+  key   String @id
+  value Json
+}
